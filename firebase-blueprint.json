@@ -1,0 +1,134 @@
+{
+  "entities": {
+    "ArenaRoom": {
+      "title": "ArenaRoom",
+      "description": "Server-authoritative multiplayer Red Button Arena room state.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 60 },
+        "roundId": { "type": "number" },
+        "pot": { "type": "number" },
+        "nextSeed": { "type": "number" },
+        "basePrice": { "type": "number" },
+        "price": { "type": "number" },
+        "endsAtMs": { "type": "number" },
+        "hardCapAtMs": { "type": "number" },
+        "globalCdUntilMs": { "type": "number" },
+        "roundStartedAtMs": { "type": "number" },
+        "leaderUid": { "type": "string" },
+        "leaderName": { "type": "string" },
+        "totalPresses": { "type": "number" },
+        "totalShares": { "type": "number" },
+        "profitPerShare": { "type": "number" },
+        "houseRake": { "type": "number" },
+        "totalVolume": { "type": "number" },
+        "crashes": { "type": "number" },
+        "status": { "type": "string" },
+        "lastOutcomeTitle": { "type": "string" },
+        "lastOutcomeSub": { "type": "string" },
+        "lastOutcomeType": { "type": "string" },
+        "intermissionUntilMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": ["name", "roundId", "pot", "price", "status", "updatedAtMs"]
+    },
+    "RoomEvent": {
+      "title": "RoomEvent",
+      "description": "Server-recorded press, win, or crash event inside a multiplayer room.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "maxLength": 64 },
+        "roundId": { "type": "number" },
+        "type": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "actorName": { "type": "string", "maxLength": 80 },
+        "message": { "type": "string", "maxLength": 200 },
+        "amount": { "type": "number" },
+        "createdAtMs": { "type": "number" }
+      },
+      "required": ["roomId", "roundId", "type", "message", "createdAtMs"]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Server-maintained player balance and multiplayer arena performance.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 80 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "startBalance": { "type": "number" },
+        "balance": { "type": "number" },
+        "rebuy": { "type": "number" },
+        "wins": { "type": "number" },
+        "totalPresses": { "type": "number" },
+        "netPnl": { "type": "number" },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": ["uid", "displayName", "balance", "wins", "netPnl", "updatedAtMs"]
+    },
+    "BotPreset": {
+      "title": "BotPreset",
+      "description": "User-saved Auto-Bot strategy configuration.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 60 },
+        "early": { "type": "boolean" },
+        "mid": { "type": "boolean" },
+        "normal": { "type": "boolean" },
+        "late": { "type": "boolean" },
+        "roi": { "type": "number" },
+        "max": { "type": "number" },
+        "prob": { "type": "number" },
+        "stopLoss": { "type": "number" },
+        "takeProfit": { "type": "number" },
+        "minPot": { "type": "number" },
+        "createdAtMs": { "type": "number" }
+      },
+      "required": ["ownerId", "name", "early", "mid", "normal", "late", "roi", "max", "prob", "createdAtMs"]
+    },
+    "SimRun": {
+      "title": "SimRun",
+      "description": "User-saved Monte Carlo simulation benchmark result.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "label": { "type": "string", "maxLength": 80 },
+        "rounds": { "type": "number" },
+        "paceMs": { "type": "number" },
+        "cdEnabled": { "type": "boolean" },
+        "crashRate": { "type": "number" },
+        "avgPot": { "type": "number" },
+        "totalVolume": { "type": "number" },
+        "houseRake": { "type": "number" },
+        "invariantOk": { "type": "boolean" },
+        "topAgent": { "type": "string", "maxLength": 40 },
+        "summaryJson": { "type": "string", "maxLength": 4000 },
+        "createdAtMs": { "type": "number" }
+      },
+      "required": ["ownerId", "label", "rounds", "invariantOk", "summaryJson", "createdAtMs"]
+    }
+  },
+  "firestore": {
+    "/rooms/{roomId}": {
+      "schema": "ArenaRoom",
+      "description": "Live multiplayer arena rooms (server-written, authenticated users read)."
+    },
+    "/roomEvents/{eventId}": {
+      "schema": "RoomEvent",
+      "description": "Live multiplayer room press/win/crash logs (server-written, authenticated users read)."
+    },
+    "/leaderboard/{uid}": {
+      "schema": "LeaderboardEntry",
+      "description": "Multiplayer arena player balances and rankings (server-written, authenticated users read)."
+    },
+    "/botPresets/{presetId}": {
+      "schema": "BotPreset",
+      "description": "User-owned saved Auto-Bot strategy presets."
+    },
+    "/simRuns/{runId}": {
+      "schema": "SimRun",
+      "description": "User-owned saved Monte Carlo simulation reports."
+    }
+  }
+}

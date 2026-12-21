@@ -1,0 +1,38 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  * {
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    background: radial-gradient(circle at top, #0f172a 0%, #020617 65%);
+    min-height: 100vh;
+  }
+}
+
+@keyframes arenaPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.35) inset, 0 0 28px rgba(239, 68, 68, 0.18);
+  }
+  50% {
+    box-shadow: 0 0 36px 4px rgba(239, 68, 68, 0.25) inset, 0 0 40px rgba(239, 68, 68, 0.35);
+  }
+}
+
+@keyframes shakeBurst {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-5px); }
+  40% { transform: translateX(5px); }
+  60% { transform: translateX(-3px); }
+  80% { transform: translateX(3px); }
+}
+
+.arena-late-pulse {
+  animation: arenaPulse 0.85s ease-in-out infinite;
+}
+
+.arena-crash-shake {
+  animation: shakeBurst 0.35s ease-in-out;
+}

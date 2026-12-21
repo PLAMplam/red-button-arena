@@ -1,0 +1,128 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// - Collection rooms/{roomId}: server-authoritative multiplayer arena state (name, roundId, pot, price, status, participants, updatedAtMs)
+// - Collection roomEvents/{eventId}: server-recorded live press/win/crash feed (roomId, roundId, type, actorUid, actorName, message, amount, createdAtMs)
+// - Collection leaderboard/{uid}: server-maintained PII-free player rankings and virtual balances (uid, displayName, photoURL, balance, wins, totalPresses, netPnl, updatedAtMs)
+// - Collection botPresets/{presetId}: user-owned Auto-Bot strategies (ownerId, name <= 60, early/mid/normal/late bools, roi, max, prob, stopLoss, takeProfit, minPot, createdAtMs)
+// - Collection simRuns/{runId}: user-owned Monte Carlo simulation reports (ownerId, label <= 80, rounds, paceMs, cdEnabled, crashRate, avgPot, totalVolume, houseRake, invariantOk, topAgent <= 40, summaryJson <= 4000, createdAtMs)
+//
+// Access Matrix:
+// - rooms: get/list -> authenticated users; create/update/delete -> server only (denied to clients)
+// - roomEvents: get/list -> authenticated users; create/update/delete -> server only (denied to clients)
+// - leaderboard: get/list -> authenticated users (PII-free); create/update/delete -> server only (denied to clients)
+// - botPresets: get/list/delete -> owner only (resource.data.ownerId == request.auth.uid); create -> owner only + schema validation; update -> owner only + immutable ownerId/createdAtMs + schema validation
+// - simRuns: get/list/delete -> owner only (resource.data.ownerId == request.auth.uid); create -> owner only + schema validation; update -> owner only + immutable ownerId/createdAtMs + schema validation
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidBotPreset(data) {
+      return hasRequiredFields([
+          'ownerId', 'name', 'early', 'mid', 'normal', 'late',
+          'roi', 'max', 'prob', 'stopLoss', 'takeProfit', 'minPot', 'createdAtMs'
+        ])
+        && hasOnlyAllowedFields([
+          'ownerId', 'name', 'early', 'mid', 'normal', 'late',
+          'roi', 'max', 'prob', 'stopLoss', 'takeProfit', 'minPot', 'createdAtMs'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.early is bool
+        && data.mid is bool
+        && data.normal is bool
+        && data.late is bool
+        && data.roi is number && data.roi >= 1 && data.roi <= 100
+        && data.max is number && data.max >= 1 && data.max <= 100
+        && data.prob is number && data.prob > 0 && data.prob <= 1
+        && data.stopLoss is number && data.stopLoss >= 0 && data.stopLoss <= 10000000
+        && data.takeProfit is number && data.takeProfit >= 0 && data.takeProfit <= 10000000
+        && data.minPot is number && data.minPot >= 0 && data.minPot <= 10000000
+        && data.createdAtMs is number && data.createdAtMs > 0;
+    }
+
+    function isValidSimRun(data) {
+      return hasRequiredFields([
+          'ownerId', 'label', 'rounds', 'paceMs', 'cdEnabled', 'crashRate',
+          'avgPot', 'totalVolume', 'houseRake', 'invariantOk', 'topAgent',
+          'summaryJson', 'createdAtMs'
+        ])
+        && hasOnlyAllowedFields([
+          'ownerId', 'label', 'rounds', 'paceMs', 'cdEnabled', 'crashRate',
+          'avgPot', 'totalVolume', 'houseRake', 'invariantOk', 'topAgent',
+          'summaryJson', 'createdAtMs'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 80
+        && data.rounds is number && data.rounds >= 1 && data.rounds <= 100000
+        && data.paceMs is number && data.paceMs >= 50 && data.paceMs <= 10000
+        && data.cdEnabled is bool
+        && data.crashRate is number && data.crashRate >= 0 && data.crashRate <= 100
+        && data.avgPot is number && data.avgPot >= 0 && data.avgPot <= 1000000000
+        && data.totalVolume is number && data.totalVolume >= 0 && data.totalVolume <= 100000000000
+        && data.houseRake is number && data.houseRake >= 0 && data.houseRake <= 10000000000
+        && data.invariantOk is bool
+        && data.topAgent is string && data.topAgent.size() >= 1 && data.topAgent.size() <= 40
+        && data.summaryJson is string && data.summaryJson.size() >= 2 && data.summaryJson.size() <= 4000
+        && data.createdAtMs is number && data.createdAtMs > 0;
+    }
+
+    match /rooms/{roomId} {
+      allow get, list: if isAuthenticated();
+      allow create, update, delete: if false;
+    }
+
+    match /roomEvents/{eventId} {
+      allow get, list: if isAuthenticated();
+      allow create, update, delete: if false;
+    }
+
+    match /leaderboard/{uid} {
+      allow get, list: if isAuthenticated();
+      allow create, update, delete: if false;
+    }
+
+    match /botPresets/{presetId} {
+      allow get, list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidBotPreset(request.resource.data);
+      allow update: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAtMs'])
+        && isValidBotPreset(request.resource.data);
+      allow delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /simRuns/{runId} {
+      allow get, list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidSimRun(request.resource.data);
+      allow update: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAtMs'])
+        && isValidSimRun(request.resource.data);
+      allow delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
