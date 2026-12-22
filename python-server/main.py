@@ -13,6 +13,7 @@ import hashlib
 import secrets
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 # --- ค่าคงที่เศรษฐกิจ sim_v10 (เก็บเป็น Integer: 1.00 = 1_000_000) ---
@@ -260,6 +261,184 @@ app = FastAPI(title="Red Button Arena — Batch Tick", lifespan=lifespan)
 
 class PlayerReq(BaseModel):
     player_id: str
+
+
+DASHBOARD_HTML = """<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Red Button Arena — 100-Bot Batch Tick Live</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 14px; background: radial-gradient(circle at top, #0f172a, #020617 65%); color: #e2e8f0; font-family: system-ui, -apple-system, sans-serif; min-height: 100vh; }
+    .wrap { max-width: 680px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+    .hdr { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+    .hdr h1 { margin: 0; font-size: 18px; color: #f8fafc; }
+    .pills { display: flex; gap: 6px; font-family: monospace; font-size: 11px; flex-wrap: wrap; }
+    .pill { padding: 4px 8px; border-radius: 999px; background: #0f172a; border: 1px solid #1e293b; color: #94a3b8; }
+    .pill.ok { color: #34d399; border-color: rgba(16,185,129,.45); }
+    .pill.warn { color: #fbbf24; border-color: rgba(245,158,11,.5); }
+    .pill.err { color: #f87171; border-color: rgba(239,68,68,.5); }
+    .card { background: #0f172a; border: 1px solid #1e293b; border-radius: 14px; padding: 14px; }
+    .arena { text-align: center; }
+    .pot { font-size: 40px; font-weight: 800; font-family: ui-monospace, monospace; color: #fff; margin: 4px 0; }
+    .sub { display: flex; justify-content: center; flex-wrap: wrap; gap: 14px; font-size: 12px; color: #94a3b8; font-family: monospace; }
+    .sub b { color: #e2e8f0; }
+    .bar-bg { height: 10px; background: #020617; border-radius: 999px; overflow: hidden; border: 1px solid #1e293b; margin: 10px 0 6px; }
+    .bar-fill { height: 100%; background: linear-gradient(90deg, #3b82f6, #60a5fa); transition: width 0.2s linear; }
+    .bar-fill.late { background: linear-gradient(90deg, #dc2626, #f87171); }
+    .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+    @media (max-width: 520px) { .grid { grid-template-columns: repeat(2, 1fr); } }
+    .stat { background: #111c33; border: 1px solid #1e293b; border-radius: 10px; padding: 8px; text-align: center; }
+    .stat .k { font-size: 10px; color: #94a3b8; }
+    .stat .v { font-size: 14px; font-weight: 700; font-family: monospace; margin-top: 2px; }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .actions input { flex: 1; min-width: 120px; padding: 10px; border-radius: 10px; border: 1px solid #334155; background: #020617; color: #fff; font-family: monospace; }
+    .btn { padding: 10px 16px; border: none; border-radius: 10px; font-weight: 700; cursor: pointer; color: #fff; }
+    .btn-red { background: linear-gradient(180deg, #ef4444, #b91c1c); }
+    .btn-green { background: #059669; }
+    .btn-link { background: #1e293b; color: #cbd5e1; text-decoration: none; display: inline-flex; align-items: center; font-size: 12px; }
+    .msg { font-size: 12px; color: #93c5fd; margin-top: 6px; font-family: monospace; min-height: 16px; }
+    table { width: 100%; border-collapse: collapse; font-family: monospace; font-size: 12px; }
+    th { text-align: right; color: #94a3b8; padding: 6px 4px; border-bottom: 1px solid #1e293b; }
+    th:first-child, td:first-child { text-align: left; }
+    td { text-align: right; padding: 6px 4px; border-bottom: 1px solid rgba(30,41,59,.5); }
+    .pos { color: #34d399; }
+    .neg { color: #f87171; }
+    .pf { font-family: monospace; font-size: 11px; color: #94a3b8; word-break: break-all; line-height: 1.5; }
+    .pf b { color: #34d399; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="hdr">
+      <h1>RED BUTTON ARENA — LIVE 100-BOT BATCH TICK</h1>
+      <div class="pills">
+        <span class="pill" id="p-rnd">RND #1</span>
+        <span class="pill" id="p-tick">TICK #0</span>
+        <span class="pill ok" id="p-inv">INV OK</span>
+        <span class="pill warn" id="p-low" style="display:none">LOW-POT 40%</span>
+      </div>
+    </div>
+
+    <div class="card arena">
+      <div style="font-size:11px;color:#94a3b8;letter-spacing:1px;">CURRENT POT</div>
+      <div class="pot" id="v-pot">10.0000</div>
+      <div class="sub">
+        <span>Price: <b id="v-price">0.1000</b></span>
+        <span>Payout: <b id="v-ratio">60.0%</b></span>
+        <span>Presses: <b id="v-presses">0</b></span>
+        <span>Queue: <b id="v-queue">0</b></span>
+      </div>
+      <div class="bar-bg"><div class="bar-fill" id="v-bar" style="width:75%"></div></div>
+      <div class="sub">
+        <span>Timer: <b id="v-timer">15.0s</b></span>
+        <span>Elapsed: <b id="v-elapsed">0.0s</b> / 45s</span>
+        <span>Leader: <b id="v-leader">-</b></span>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="stat"><div class="k">Next Seed</div><div class="v" id="s-seed">0.00</div></div>
+      <div class="stat"><div class="k">Total Volume</div><div class="v" id="s-vol">0.00</div></div>
+      <div class="stat"><div class="k">House Fee</div><div class="v" id="s-fee">0.00</div></div>
+      <div class="stat"><div class="k">Crashes</div><div class="v" id="s-crash">0</div></div>
+    </div>
+
+    <div class="card">
+      <div class="actions">
+        <input id="pid" value="human_you" maxlength="32" placeholder="player_id" />
+        <button class="btn btn-red" onclick="doPress()">PRESS (Queue)</button>
+        <button class="btn btn-green" onclick="doFaucet()">+30 Faucet</button>
+        <a class="btn btn-link" href="/leaderboard" target="_blank">/leaderboard</a>
+        <a class="btn btn-link" href="/docs" target="_blank">/docs</a>
+      </div>
+      <div class="msg" id="action-msg"></div>
+    </div>
+
+    <div class="card">
+      <div style="font-size:12px;font-weight:700;margin-bottom:8px;">Top 10 Leaderboard (อัปเดตสดทุก 0.5 วินาที)</div>
+      <table>
+        <thead><tr><th># Player</th><th>Balance</th><th>Wins</th><th>Rebuy</th><th>PnL</th></tr></thead>
+        <tbody id="lb-rows"></tbody>
+      </table>
+    </div>
+
+    <div class="card pf">
+      <div style="font-weight:700;color:#e2e8f0;margin-bottom:4px;">Provably Fair (Commit–Reveal SHA-256)</div>
+      <div>Active Seed Hash: <b id="pf-hash">-</b></div>
+      <div id="pf-last" style="margin-top:6px;">รอจบรอบแรกเพื่อเปิดเผย Seed...</div>
+    </div>
+  </div>
+
+  <script>
+    const $ = id => document.getElementById(id);
+    async function refresh() {
+      try {
+        const [sRes, lRes] = await Promise.all([fetch('/state'), fetch('/leaderboard?limit=10')]);
+        const s = await sRes.json();
+        const lb = await lRes.json();
+
+        $('p-rnd').textContent = `RND #${s.round_id}`;
+        $('p-tick').textContent = `TICK #${s.tick}`;
+        $('p-inv').textContent = s.invariant_ok ? 'INV OK' : 'INV ERR';
+        $('p-inv').className = `pill ${s.invariant_ok ? 'ok' : 'err'}`;
+        $('p-low').style.display = s.low_pot_mode ? 'inline-block' : 'none';
+
+        $('v-pot').textContent = s.pot.toFixed(4);
+        $('v-price').textContent = s.price.toFixed(4);
+        $('v-ratio').textContent = `${(s.payout_ratio * 100).toFixed(1)}%`;
+        $('v-presses').textContent = s.presses;
+        $('v-queue').textContent = s.queued;
+        $('v-timer').textContent = `${s.timer.toFixed(1)}s`;
+        $('v-elapsed').textContent = `${s.elapsed.toFixed(1)}s`;
+        $('v-leader').textContent = s.leader || '-';
+        $('v-bar').style.width = `${Math.min(100, (s.timer / 20) * 100)}%`;
+        $('v-bar').className = `bar-fill ${s.timer < 6 ? 'late' : ''}`;
+
+        $('s-seed').textContent = s.seed.toFixed(3);
+        $('s-vol').textContent = s.volume.toFixed(2);
+        $('s-fee').textContent = s.fee.toFixed(3);
+        $('s-crash').textContent = s.crashes;
+        $('pf-hash').textContent = s.seed_hash;
+
+        if (s.last_revealed) {
+          const r = s.last_revealed;
+          $('pf-last').innerHTML = `Last RND #${r.round_id}: <b>${r.is_crash ? '💥 CRASH' : '🏆 ' + (r.leader || 'TIMEOUT')}</b> (${r.presses} presses, payout ${r.payout})<br>Revealed Seed: ${r.server_seed}`;
+        }
+
+        $('lb-rows').innerHTML = lb.map((r, i) => `<tr>
+          <td>#${i + 1} ${r.pid}</td>
+          <td>${r.balance.toFixed(2)}</td>
+          <td>${r.wins}</td>
+          <td>${r.rebuy.toFixed(2)}</td>
+          <td class="${r.pnl >= 0 ? 'pos' : 'neg'}">${r.pnl >= 0 ? '+' : ''}${r.pnl.toFixed(2)}</td>
+        </tr>`).join('');
+      } catch {}
+    }
+    async function doPress() {
+      const pid = $('pid').value.trim() || 'human_you';
+      const r = await fetch('/press', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ player_id: pid }) });
+      const d = await r.json();
+      $('action-msg').textContent = r.ok ? `✓ เข้าคิว Tick #${d.tick} แล้ว (${pid})` : `✕ ${d.detail || 'Error'}`;
+    }
+    async function doFaucet() {
+      const pid = $('pid').value.trim() || 'human_you';
+      const r = await fetch('/faucet', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ player_id: pid }) });
+      const d = await r.json();
+      $('action-msg').textContent = r.ok ? `✓ เติม +${d.added} สำเร็จ (ยอดใหม่ ${d.balance})` : `✕ ${d.detail || 'Error'}`;
+    }
+    refresh();
+    setInterval(refresh, 500);
+  </script>
+</body>
+</html>"""
+
+
+@app.get("/", response_class=HTMLResponse)
+async def dashboard():
+    return DASHBOARD_HTML
 
 
 @app.get("/state")
