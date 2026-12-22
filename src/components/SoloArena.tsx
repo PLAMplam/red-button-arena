@@ -954,7 +954,7 @@ export const SoloArena: React.FC<SoloArenaProps> = ({
           <span className="font-semibold text-slate-200">กราฟ Pot (60 รอบล่าสุด)</span>
           <span className="font-mono">Vol: ฿{Math.round(st.totalVolume).toLocaleString()}</span>
         </div>
-        <PotChart data={st.potHistory} />
+        <PotChart data={[...st.potHistory]} />
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-slate-400">
           <span className="font-semibold text-slate-200">กราฟ PnL เทียบทั้ง 4 ผู้เล่น</span>
@@ -991,7 +991,7 @@ export const SoloArena: React.FC<SoloArenaProps> = ({
             </button>
           </div>
         </div>
-        <MultiPnlChart data={st.pnlHistory} />
+        <MultiPnlChart data={[...st.pnlHistory]} />
 
         <div className="flex items-center justify-between pt-1 text-xs text-slate-400">
           <span className="font-semibold text-slate-200">บันทึกการกด</span>

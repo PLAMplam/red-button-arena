@@ -73,7 +73,7 @@ export const PotChart: React.FC<PotChartProps> = ({ data, height = 84 }) => {
     ctx.font = '10px ui-monospace, monospace';
     ctx.fillText(`Max ฿${Math.round(max).toLocaleString()}`, 8, 12);
     ctx.fillText(`Min ฿${Math.round(min).toLocaleString()}`, 8, cssH - 4);
-  }, [data, height]);
+  }, [data, data.length, data[data.length - 1], height]);
 
   return (
     <canvas
@@ -171,7 +171,7 @@ export const MultiPnlChart: React.FC<{ data: PnlPoint[]; height?: number }> = ({
     ctx.font = '10px ui-monospace, monospace';
     ctx.fillText(`+฿${Math.round(maxVal).toLocaleString()}`, 8, 11);
     ctx.fillText(`฿${Math.round(minVal).toLocaleString()}`, 8, cssH - 4);
-  }, [data, height]);
+  }, [data, data.length, data[data.length - 1], height]);
 
   return (
     <div className="space-y-1.5">
