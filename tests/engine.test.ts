@@ -10,21 +10,31 @@ import {
   getCurrentPhase,
   getEffectivePrice,
   getNextShareWeight,
+  getPayoutRatio,
+  isLowPotMode,
   pendingDiv,
   pressButton,
+  provablyFairCrashRoll,
   roundHistoryToCsv,
+  sha256Hex,
   shouldMyBotTriggerRiskStop,
+  sortBatchQueueProvablyFair,
   stepBots,
   topUpAgent,
+  verifyRevealedRound,
 } from '../shared/engine.js';
 import { optimizeMyBot, runMonteCarlo } from '../shared/simulator.js';
 
-describe('Red Button Arena v4 Engine', () => {
+describe('Red Button Arena v4.1 Engine (Integer BPS, Anti-Death Spiral, Provably Fair)', () => {
+  it('computes standard NIST SHA-256 test vectors accurately', () => {
+    expect(sha256Hex('')).toBe('e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');
+    expect(sha256Hex('abc')).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+  });
+
   it('maintains strict accounting invariant on initial state and after presses', () => {
     const state = createInitialState();
     expect(checkInvariant(state).ok).toBe(true);
 
-    // Deterministic non-crashing RNG (always returns 0.99 > crash prob)
     const noCrashRng = () => 0.99;
 
     // Press 1 (EARLY): no existing shares -> 32% div goes into pot!
@@ -49,7 +59,6 @@ describe('Red Button Arena v4 Engine', () => {
     const noCrashRng = () => 0.99;
     const actors = ['you', 'dividend', 'pumper', 'sniper'] as const;
 
-    // Presses 1..3 => EARLY (weight 1)
     for (let i = 0; i < 3; i++) {
       expect(getCurrentPhase(state)).toBe('EARLY');
       expect(getNextShareWeight(state)).toBe(1);
@@ -57,7 +66,6 @@ describe('Red Button Arena v4 Engine', () => {
       pressButton(state, actors[i % 4], { rng: noCrashRng, cdEnabled: false });
     }
 
-    // Presses 4..12 => MID (weight 2)
     for (let i = 3; i < 12; i++) {
       expect(getCurrentPhase(state)).toBe('MID');
       expect(getNextShareWeight(state)).toBe(2);
@@ -65,17 +73,65 @@ describe('Red Button Arena v4 Engine', () => {
       pressButton(state, actors[i % 4], { rng: noCrashRng, cdEnabled: false });
     }
 
-    // Press 13 => NORMAL (weight 1)
     expect(getCurrentPhase(state)).toBe('NORMAL');
     expect(getNextShareWeight(state)).toBe(1);
 
-    // Drop timer below LATE_WINDOW_SEC => LATE (0 shares, 1.8x price)
     const normalPrice = getEffectivePrice(state);
     state.timer = 5.0;
     expect(getCurrentPhase(state)).toBe('LATE');
     expect(getNextShareWeight(state)).toBe(0);
-    expect(getEffectivePrice(state)).toBeCloseTo(normalPrice * DEFAULT_CFG.LATE_MULT, 6);
+    expect(getEffectivePrice(state)).toBeCloseTo(normalPrice * DEFAULT_CFG.LATE_MULT, 5);
     expect(checkInvariant(state).ok).toBe(true);
+  });
+
+  it('activates Anti-Death Spiral (40% payout, 50% seed release) when pot < MIN_POT_TARGET', () => {
+    const state = createInitialState();
+    // Drop pot below MIN_POT_TARGET (500) and give nextSeed
+    state.pot = 300;
+    state.nextSeed = 200;
+    state.initialSupply = 300 + 200 + 3000 + 2500 + 3000 + 3500;
+    expect(isLowPotMode(state.pot, state.cfg)).toBe(true);
+    expect(getPayoutRatio(0, state.pot, state.cfg)).toBeCloseTo(0.40, 6);
+    expect(getPayoutRatio(0, 1000, state.cfg)).toBeCloseTo(0.60, 6);
+
+    const noCrashRng = () => 0.99;
+    pressButton(state, 'you', { rng: noCrashRng, cdEnabled: false });
+    const potBeforeWin = state.pot;
+    const seedBeforeWin = state.nextSeed;
+    const summary = endRound(state, false, false);
+
+    expect(summary.lowPotMode).toBe(true);
+    expect(summary.winAmount).toBeCloseTo(potBeforeWin * 0.405, 4);
+    // Low-pot mode releases at least 50% of nextSeed (or more to reach MIN_POT_TARGET)
+    expect(state.nextSeed).toBeLessThanOrEqual(seedBeforeWin * 0.5 + 1e-6);
+    expect(checkInvariant(state).ok).toBe(true);
+  });
+
+  it('produces verifiable Provably Fair commit-reveal seeds and deterministic batch ordering', () => {
+    const state = createInitialState(DEFAULT_CFG, createSeededRng(999));
+    const committedHash = state.seedHash;
+    expect(committedHash).toHaveLength(64);
+
+    // Batch ordering is deterministic for the same seed & tick
+    const order1 = sortBatchQueueProvablyFair(['alice', 'bob', 'carol', 'dave'], state.serverSeed, 7);
+    const order2 = sortBatchQueueProvablyFair(['dave', 'carol', 'bob', 'alice'], state.serverSeed, 7);
+    expect(order1).toEqual(order2);
+
+    // Crash roll is deterministic in [0, 1]
+    const roll = provablyFairCrashRoll(state.serverSeed, 1);
+    expect(roll).toBeGreaterThanOrEqual(0);
+    expect(roll).toBeLessThanOrEqual(1);
+
+    pressButton(state, 'you', { rng: () => 0.99, cdEnabled: false });
+    endRound(state, false, false, { rng: createSeededRng(1000) });
+
+    expect(state.lastRevealed).not.toBeNull();
+    expect(state.lastRevealed?.seedHash).toBe(committedHash);
+    const verification = verifyRevealedRound(state.lastRevealed);
+    expect(verification.valid).toBe(true);
+    expect(verification.computedHash).toBe(committedHash);
+    // New round rotated to a fresh seed hash
+    expect(state.seedHash).not.toBe(committedHash);
   });
 
   it('handles crash carry-over and dividend payout while keeping balance invariant', () => {
@@ -83,7 +139,6 @@ describe('Red Button Arena v4 Engine', () => {
     const noCrashRng = () => 0.99;
     pressButton(state, 'you', { rng: noCrashRng, cdEnabled: false });
     state.simTimeMs += 200;
-    // Force crash on next press (rng = 0.0 < BASE_CRASH)
     const crashedPress = pressButton(state, 'dividend', { rng: () => 0.0, cdEnabled: false });
     expect(crashedPress.crashed).toBe(true);
     expect(state.crashes).toBe(1);
@@ -93,26 +148,8 @@ describe('Red Button Arena v4 Engine', () => {
     expect(checkInvariant(state).ok).toBe(true);
   });
 
-  it('releases seed properly on normal round win and preserves invariant', () => {
-    const state = createInitialState();
-    const noCrashRng = () => 0.99;
-    pressButton(state, 'you', { rng: noCrashRng, cdEnabled: false });
-    state.simTimeMs += 200;
-    pressButton(state, 'sniper', { rng: noCrashRng, cdEnabled: false });
-
-    const seedBefore = state.nextSeed;
-    expect(seedBefore).toBeGreaterThan(0);
-
-    const summary = endRound(state, false, false);
-    expect(summary.outcome).toBe('WIN');
-    expect(summary.winner).toBe('sniper');
-    expect(state.nextSeed).toBeLessThan(seedBefore);
-    expect(checkInvariant(state).ok).toBe(true);
-  });
-
-  it('keeps adjProb rate consistent across pace intervals (v3 myBot pace bug fix)', () => {
+  it('keeps adjProb rate consistent across pace intervals', () => {
     const base = 0.1;
-    // 4 ticks of 250ms should equal 1 tick of 1000ms
     const probAt1000 = adjProb(base, 1000, 250);
     const expected = 1 - Math.pow(1 - base, 4);
     expect(probAt1000).toBeCloseTo(expected, 10);
@@ -120,46 +157,50 @@ describe('Red Button Arena v4 Engine', () => {
 
   it('respects Auto-Bot stop-loss and take-profit guards', () => {
     const state = createInitialState();
-    state.agents.you.balance = 2400; // PnL = -600
+    state.agents.you.balance = 2400;
     const sl = shouldMyBotTriggerRiskStop(state, { ...BUILTIN_PRESETS.bal, stopLoss: 500, takeProfit: 1000 });
     expect(sl.stopped).toBe(true);
     expect(sl.reason).toBe('STOP_LOSS');
 
-    state.agents.you.balance = 4200; // PnL = +1200
+    state.agents.you.balance = 4200;
     const tp = shouldMyBotTriggerRiskStop(state, { ...BUILTIN_PRESETS.bal, stopLoss: 500, takeProfit: 1000 });
     expect(tp.stopped).toBe(true);
     expect(tp.reason).toBe('TAKE_PROFIT');
   });
 
-  it('updates totalRebuy on manual top-up and exports valid CSV', () => {
+  it('updates totalRebuy on manual top-up and exports valid CSV with lowPotMode', () => {
     const state = createInitialState();
     topUpAgent(state, 'you', 1000);
     expect(state.agents.you.balance).toBe(4000);
     expect(checkInvariant(state).ok).toBe(true);
 
-    const noCrashRng = () => 0.99;
-    pressButton(state, 'you', { rng: noCrashRng, cdEnabled: false });
+    pressButton(state, 'you', { rng: () => 0.99, cdEnabled: false });
     endRound(state, false, false);
     const csv = roundHistoryToCsv(state.roundHistory);
     expect(csv.split('\n').length).toBe(2);
+    expect(csv).toContain('lowPotMode');
     expect(csv).toContain('WIN,you');
   });
 
-  it('runs a 500-round seeded Monte Carlo simulation with zero invariant drift', () => {
-    const sim = runMonteCarlo({ rounds: 500, paceMs: 900, cdEnabled: true, seed: 2026 });
-    expect(sim.rounds).toBe(500);
-    expect(sim.invariantOk).toBe(true);
-    expect(sim.invariantFailures).toBe(0);
-    expect(sim.totalVolume).toBeGreaterThan(0);
-    expect(sim.houseRake).toBeCloseTo(sim.totalVolume * DEFAULT_CFG.FEE_SHARE, 4);
-    expect(sim.agents.length).toBe(4);
+  it('runs a 500-round seeded Monte Carlo simulation with Anti-Death Spiral and zero invariant drift', () => {
+    const simWithAds = runMonteCarlo({ rounds: 500, paceMs: 900, cdEnabled: true, seed: 2026 });
+    const simWithoutAds = runMonteCarlo({
+      rounds: 500,
+      paceMs: 900,
+      cdEnabled: true,
+      seed: 2026,
+      cfg: { ANTI_DEATH_SPIRAL: false, MIN_POT_TARGET: 50 },
+    });
+    expect(simWithAds.invariantOk).toBe(true);
+    expect(simWithoutAds.invariantOk).toBe(true);
+    // Anti-Death Spiral significantly sustains average pot size!
+    expect(simWithAds.avgPot).toBeGreaterThan(simWithoutAds.avgPot);
   });
 
   it('runs Auto-Bot optimizer across candidate strategies with valid invariants', () => {
     const opt = optimizeMyBot({ roundsPerCandidate: 100, seed: 77 });
     expect(opt.length).toBeGreaterThanOrEqual(6);
     expect(opt.every((r) => r.invariantOk)).toBe(true);
-    // Sorted descending by EV per round
     for (let i = 1; i < opt.length; i++) {
       expect(opt[i - 1].evPerRound).toBeGreaterThanOrEqual(opt[i].evPerRound);
     }

@@ -1,8 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { collection, limit, onSnapshot, orderBy, query, where } from 'firebase/firestore';
-import { Crown, ExternalLink, Plus, RefreshCw, Trophy, Users } from 'lucide-react';
-import { DEFAULT_CFG, getCrashProb, getPayoutRatio } from '../../shared/engine.js';
+import { Clock, Crown, ExternalLink, Plus, RefreshCw, ShieldAlert, Trophy, Users } from 'lucide-react';
+import {
+  DEFAULT_CFG,
+  getCrashProb,
+  getPayoutRatio,
+  type RevealedRound,
+} from '../../shared/engine.js';
 import {
   OperationType,
   db,
@@ -12,6 +17,7 @@ import {
 } from '../lib/firebase';
 import { sfx, unlockAudio } from '../lib/sound';
 import { PotChart } from './HiDpiCharts';
+import { ProvablyFairCard } from './ProvablyFairCard';
 
 interface ParticipantInfo {
   displayName: string;
@@ -21,17 +27,28 @@ interface ParticipantInfo {
   lastCallMs: number;
 }
 
+interface PendingQueueEntry {
+  displayName: string;
+  photoURL: string;
+  queuedAtMs: number;
+}
+
 interface RoomDoc {
   id: string;
   name: string;
+  initialPot?: number;
+  minPotTarget?: number;
+  minPrice?: number;
   roundId: number;
+  tick?: number;
   pot: number;
   nextSeed: number;
   basePrice: number;
   price: number;
+  lowPotMode?: boolean;
   endsAtMs: number;
   hardCapAtMs: number;
-  globalCdUntilMs: number;
+  nextTickAtMs?: number;
   roundStartedAtMs: number;
   leaderUid: string;
   leaderName: string;
@@ -41,9 +58,13 @@ interface RoomDoc {
   houseRake: number;
   totalVolume: number;
   crashes: number;
+  queuedCount?: number;
   status: 'WAITING' | 'ACTIVE';
   participants?: Record<string, ParticipantInfo>;
+  pendingQueue?: Record<string, PendingQueueEntry>;
   potHistory?: number[];
+  seedHash?: string;
+  lastRevealed?: RevealedRound | null;
   lastOutcomeTitle?: string;
   lastOutcomeSub?: string;
   lastOutcomeType?: 'win' | 'crash' | 'info';
@@ -99,15 +120,13 @@ export const OnlineArena: React.FC<OnlineArenaProps> = ({
   const [newRoomName, setNewRoomName] = useState('');
   const [newRoomPot, setNewRoomPot] = useState(1000);
   const [showCreateRoom, setShowCreateRoom] = useState(false);
-  const settlingRef = useRef<string | null>(null);
+  const tickInFlightRef = useRef<string | null>(null);
 
-  // Smooth local clock for server-timestamp countdowns
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 80);
     return () => clearInterval(id);
   }, []);
 
-  // Bootstrap player & default rooms once signed in
   useEffect(() => {
     if (!user) return;
     let active = true;
@@ -131,7 +150,6 @@ export const OnlineArena: React.FC<OnlineArenaProps> = ({
     };
   }, [user]);
 
-  // Subscribe to rooms & leaderboard ONLY when authenticated
   useEffect(() => {
     if (!user) {
       setRooms([]);
@@ -169,7 +187,6 @@ export const OnlineArena: React.FC<OnlineArenaProps> = ({
     };
   }, [user, selectedRoomId]);
 
-  // Subscribe to selected room's live events ONLY when authenticated
   useEffect(() => {
     if (!user || !selectedRoomId) {
       setEvents([]);
@@ -200,27 +217,38 @@ export const OnlineArena: React.FC<OnlineArenaProps> = ({
     [rooms, selectedRoomId]
   );
 
-  // Trigger authoritative server settlement when countdown hits 0
+  // Trigger authoritative Batch Tick or round settlement when due
   useEffect(() => {
-    if (!user || !room || room.status !== 'ACTIVE') return;
-    const expired =
-      (room.endsAtMs > 0 && nowMs >= room.endsAtMs) ||
-      (room.hardCapAtMs > 0 && nowMs >= room.hardCapAtMs);
-    const settleKey = `${room.id}:${room.roundId}`;
-    if (!expired || settlingRef.current === settleKey) return;
+    if (!user || !room) return;
+    const hasQueueReady =
+      (room.queuedCount || 0) > 0 &&
+      (!room.nextTickAtMs || nowMs >= room.nextTickAtMs) &&
+      (!room.intermissionUntilMs || nowMs >= room.intermissionUntilMs);
+    const isExpired =
+      room.status === 'ACTIVE' &&
+      ((room.endsAtMs > 0 && nowMs >= room.endsAtMs) ||
+        (room.hardCapAtMs > 0 && nowMs >= room.hardCapAtMs));
 
-    settlingRef.current = settleKey;
+    if (!hasQueueReady && !isExpired) return;
+
+    const tickKey = `${room.id}:${room.roundId}:${room.tick || 0}:${isExpired ? 'exp' : 'q'}`;
+    if (tickInFlightRef.current === tickKey) return;
+    tickInFlightRef.current = tickKey;
+
     (async () => {
       try {
         const token = await user.getIdToken();
-        await fetch(`/api/rooms/${encodeURIComponent(room.id)}/settle`, {
+        const res = await fetch(`/api/rooms/${encodeURIComponent(room.id)}/tick`, {
           method: 'POST',
           headers: { Authorization: `Bearer ${token}` },
         });
+        const data = await res.json().catch(() => ({}));
+        if (data?.crashed) sfx.crash();
+        else if (data?.settled && data?.eventType === 'WIN') sfx.win();
       } finally {
         setTimeout(() => {
-          if (settlingRef.current === settleKey) settlingRef.current = null;
-        }, 1500);
+          if (tickInFlightRef.current === tickKey) tickInFlightRef.current = null;
+        }, 700);
       }
     })();
   }, [user, room, nowMs]);
@@ -257,9 +285,8 @@ export const OnlineArena: React.FC<OnlineArenaProps> = ({
     if (!room) return;
     unlockAudio();
     const data = await callAuthedApi(`/api/rooms/${encodeURIComponent(room.id)}/press`);
-    if (data?.pressed) {
-      if (data.crashed) sfx.crash();
-      else sfx.pressYou();
+    if (data?.queued) {
+      sfx.pressYou();
     }
   };
 
@@ -287,9 +314,9 @@ export const OnlineArena: React.FC<OnlineArenaProps> = ({
         <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-red-500/15 text-red-400">
           <Users className="h-6 w-6" />
         </div>
-        <h2 className="text-lg font-bold text-white">ห้องออนไลน์ Multiplayer & Leaderboard</h2>
+        <h2 className="text-lg font-bold text-white">ห้องออนไลน์ Batch Tick & Provably Fair</h2>
         <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate-400">
-          เข้าสู่ระบบด้วยบัญชี Google เพื่อแย่งกดปุ่มแดงแบบเรียลไทม์กับผู้เล่นคนอื่น ระบบคำนวณพูล เวลา และโอกาส Crash ฝั่งเซิร์ฟเวอร์ทั้งหมดเพื่อป้องกันการโกง พร้อมรับเงินเริ่มต้น ฿3,000
+          เข้าสู่ระบบด้วยบัญชี Google เพื่อแย่งกดปุ่มแดงแบบเรียลไทม์ ระบบจัดคิว Batch Tick ทุก 1 วินาทีพร้อมสุ่มลำดับและ Crash แบบ Provably Fair SHA-256 และระบบกันพูลแห้ง Anti-Death Spiral
         </p>
 
         <div className="mt-4 flex flex-wrap justify-center gap-2">
@@ -334,8 +361,9 @@ export const OnlineArena: React.FC<OnlineArenaProps> = ({
     room?.status === 'ACTIVE' && room.hardCapAtMs > room.roundStartedAtMs
       ? Math.min(100, Math.max(0, ((nowMs - room.roundStartedAtMs) / (room.hardCapAtMs - room.roundStartedAtMs)) * 100))
       : 0;
-  const cdLeftMs = room ? Math.max(0, (room.globalCdUntilMs || 0) - nowMs) : 0;
+  const tickLeftMs = room?.nextTickAtMs ? Math.max(0, room.nextTickAtMs - nowMs) : 0;
   const intermissionLeftMs = room ? Math.max(0, (room.intermissionUntilMs || 0) - nowMs) : 0;
+  const isQueued = Boolean(room?.pendingQueue?.[user.uid]);
 
   const phase =
     room?.status === 'ACTIVE' && timeLeftSec < DEFAULT_CFG.LATE_WINDOW_SEC
@@ -345,8 +373,16 @@ export const OnlineArena: React.FC<OnlineArenaProps> = ({
         : (room?.totalPresses || 0) + 1 <= DEFAULT_CFG.MID_END
           ? 'MID'
           : 'NORMAL';
+
+  const rCfg = {
+    ...DEFAULT_CFG,
+    MIN_POT_TARGET: room?.minPotTarget || 500,
+    MIN_PRICE: room?.minPrice || 10,
+  };
+  const lowPot = Boolean(room?.lowPotMode ?? (room ? room.pot < rCfg.MIN_POT_TARGET : false));
   const effPrice = (room?.price || 10) * (phase === 'LATE' ? DEFAULT_CFG.LATE_MULT : 1);
-  const winAmt = (room?.pot || 0) * getPayoutRatio(room?.totalPresses || 0);
+  const payoutRatio = getPayoutRatio(room?.totalPresses || 0, room?.pot ?? 1000, rCfg);
+  const winAmt = (room?.pot || 0) * payoutRatio;
   const roi = effPrice > 0 ? winAmt / effPrice : 0;
   const weight = phase === 'LATE' ? 0 : phase === 'MID' ? DEFAULT_CFG.MID_MULT : 1;
   const isLeader = room?.leaderUid === user.uid;
@@ -409,7 +445,7 @@ export const OnlineArena: React.FC<OnlineArenaProps> = ({
               step={500}
               value={newRoomPot}
               onChange={(e) => setNewRoomPot(Number(e.target.value) || 1000)}
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono text-xs text-white"
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-white"
             />
           </div>
           <button
@@ -446,12 +482,20 @@ export const OnlineArena: React.FC<OnlineArenaProps> = ({
             }`}
           >
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="rounded-md bg-slate-800 px-2.5 py-1 font-bold text-slate-200">
-                RND #{room.roundId} • {phase}
-                {phase === 'LATE' ? ' • ×1.8 (0 หุ้น)' : phase === 'MID' ? ' • 2x หุ้น' : ' • 1x หุ้น'}
-              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="rounded-md bg-slate-800 px-2.5 py-1 font-bold text-slate-200">
+                  RND #{room.roundId} • {phase}
+                  {phase === 'LATE' ? ' • ×1.8 (0 หุ้น)' : phase === 'MID' ? ' • 2x หุ้น' : ' • 1x หุ้น'}
+                </span>
+                {lowPot && (
+                  <span className="inline-flex items-center gap-1 rounded-md border border-amber-500/50 bg-amber-500/15 px-2 py-1 text-[11px] font-bold text-amber-300">
+                    <ShieldAlert className="h-3 w-3" />
+                    โหมดฟื้นฟูพูล (40% / Seed 50%)
+                  </span>
+                )}
+              </div>
               <span className="font-mono text-slate-400">
-                ไม้ที่ {room.totalPresses} | Crash {(getCrashProb(room.totalPresses, DEFAULT_CFG) * 100).toFixed(1)}%
+                ไม้ที่ {room.totalPresses} | Crash {(getCrashProb(room.totalPresses, rCfg) * 100).toFixed(1)}%
               </span>
             </div>
 
@@ -461,17 +505,22 @@ export const OnlineArena: React.FC<OnlineArenaProps> = ({
             </div>
             <div className="mb-3 flex flex-wrap justify-center gap-4 text-xs text-slate-400">
               <span>
-                รางวัลผู้ชนะ: <b className="font-mono text-slate-100">฿{winAmt.toFixed(2)}</b>
+                รางวัลผู้ชนะ ({(payoutRatio * 100).toFixed(1)}%):{' '}
+                <b className="font-mono text-slate-100">฿{winAmt.toFixed(2)}</b>
               </span>
               <span>
                 Seed: <b className="font-mono text-slate-100">฿{(room.nextSeed || 0).toFixed(2)}</b>
+              </span>
+              <span className="inline-flex items-center gap-1 text-violet-300">
+                <Clock className="h-3 w-3" />
+                Tick #{room.tick || 0} • คิว: {room.queuedCount || 0}
               </span>
             </div>
 
             <div className="space-y-1.5">
               <div className="flex justify-between font-mono text-xs">
                 <span className="text-slate-400">
-                  {room.status === 'ACTIVE' ? 'TIME LEFT' : 'WAITING FOR FIRST PRESS'}
+                  {room.status === 'ACTIVE' ? 'TIME LEFT' : 'WAITING FOR FIRST BATCH TICK'}
                 </span>
                 <span className={`text-base font-bold ${phase === 'LATE' ? 'text-red-400' : 'text-slate-100'}`}>
                   {timeLeftSec.toFixed(1)}s
@@ -502,7 +551,7 @@ export const OnlineArena: React.FC<OnlineArenaProps> = ({
               <Crown className={`h-3.5 w-3.5 ${isLeader ? 'text-emerald-400' : 'text-amber-400'}`} />
               <span>
                 {!room.leaderUid
-                  ? 'ยังไม่มีผู้นำ — กดเปิดรอบได้เลย'
+                  ? 'ยังไม่มีผู้นำ — กดเข้าคิว Batch Tick เพื่อเปิดรอบได้เลย'
                   : isLeader
                     ? 'ผู้นำปัจจุบัน: คุณ!'
                     : `ผู้นำปัจจุบัน: ${room.leaderName}`}
@@ -527,33 +576,35 @@ export const OnlineArena: React.FC<OnlineArenaProps> = ({
             )}
           </div>
 
-          {/* Press Button */}
+          {/* Batch Tick Press Button */}
           <button
             type="button"
-            disabled={busy || isLeader || !canAfford || cdLeftMs > 0 || intermissionLeftMs > 0}
+            disabled={busy || isQueued || !canAfford || intermissionLeftMs > 0}
             onClick={handlePress}
             className={`flex w-full flex-col items-center gap-1 rounded-2xl px-4 py-4 text-white transition active:translate-y-1 disabled:cursor-not-allowed ${
-              isLeader
-                ? 'bg-gradient-to-b from-emerald-600 to-emerald-700 shadow-[0_6px_0_#064e3b]'
-                : cdLeftMs > 0 || intermissionLeftMs > 0 || !canAfford
-                  ? 'bg-gradient-to-b from-slate-700 to-slate-800 text-slate-400 shadow-[0_6px_0_#0f172a]'
-                  : 'bg-gradient-to-b from-red-500 via-red-600 to-red-700 shadow-[0_7px_0_#7f1d1d,0_12px_28px_rgba(239,68,68,0.35)] hover:brightness-110'
+              isQueued
+                ? 'bg-gradient-to-b from-violet-600 to-violet-700 shadow-[0_6px_0_#4c1d95]'
+                : isLeader
+                  ? 'bg-gradient-to-b from-emerald-600 to-emerald-700 shadow-[0_6px_0_#064e3b] hover:brightness-110'
+                  : intermissionLeftMs > 0 || !canAfford
+                    ? 'bg-gradient-to-b from-slate-700 to-slate-800 text-slate-400 shadow-[0_6px_0_#0f172a]'
+                    : 'bg-gradient-to-b from-red-500 via-red-600 to-red-700 shadow-[0_7px_0_#7f1d1d,0_12px_28px_rgba(239,68,68,0.35)] hover:brightness-110'
             }`}
           >
             <span className="text-xl font-extrabold">
-              {isLeader
-                ? 'คุณเป็นผู้นำในห้องนี้!'
+              {isQueued
+                ? `อยู่ในคิว Tick #${(room.tick || 0) + 1} (${(tickLeftMs / 1000).toFixed(1)}s)`
                 : intermissionLeftMs > 0
                   ? 'กำลังขึ้นรอบใหม่...'
-                  : cdLeftMs > 0
-                    ? `COOLDOWN ${(cdLeftMs / 1000).toFixed(1)}s`
-                    : !canAfford
-                      ? `เงินไม่พอ (ต้องใช้ ฿${effPrice.toFixed(2)})`
-                      : `PRESS LIVE — ฿${effPrice.toFixed(2)}`}
+                  : !canAfford
+                    ? `เงินไม่พอ (ต้องใช้ ฿${effPrice.toFixed(2)})`
+                    : isLeader
+                      ? `คุณเป็นผู้นำ — กดเข้าคิวกันสวน (฿${effPrice.toFixed(2)})`
+                      : `QUEUE PRESS — ฿${effPrice.toFixed(2)}`}
             </span>
             <span className="font-mono text-xs opacity-95">
-              {isLeader
-                ? `รอหมดเวลาเพื่อรับ ฿${winAmt.toFixed(2)}`
+              {isQueued
+                ? 'ระบบจะจัดลำดับผู้กดในรอบ Tick นี้อย่างยุติธรรมด้วย SHA-256'
                 : `ROI ${roi.toFixed(1)}x • ${weight > 0 ? `+${weight.toFixed(1)} หุ้นปันผล` : '0 หุ้น (LATE)'}`}
             </span>
           </button>
@@ -587,6 +638,13 @@ export const OnlineArena: React.FC<OnlineArenaProps> = ({
               </button>
             </div>
           </div>
+
+          {/* Provably Fair Verification Card */}
+          <ProvablyFairCard
+            roundId={room.roundId}
+            seedHash={room.seedHash}
+            lastRevealed={room.lastRevealed}
+          />
 
           {/* Room History & Feed */}
           <div className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900 p-3.5">

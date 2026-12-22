@@ -5,6 +5,7 @@
 /tests/
 /coverage/
 /scripts/
+/python-server/
 /src/
 /README.md
 /node_modules/.cache/

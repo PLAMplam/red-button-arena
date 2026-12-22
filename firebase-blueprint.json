@@ -2,18 +2,22 @@
   "entities": {
     "ArenaRoom": {
       "title": "ArenaRoom",
-      "description": "Server-authoritative multiplayer Red Button Arena room state.",
+      "description": "Server-authoritative multiplayer Red Button Arena room state with Batch Tick queue, Anti-Death Spiral, and Provably Fair seed hash.",
       "type": "object",
       "properties": {
         "name": { "type": "string", "maxLength": 60 },
         "roundId": { "type": "number" },
+        "tick": { "type": "number" },
         "pot": { "type": "number" },
         "nextSeed": { "type": "number" },
+        "divPool": { "type": "number" },
         "basePrice": { "type": "number" },
         "price": { "type": "number" },
+        "minPotTarget": { "type": "number" },
+        "lowPotMode": { "type": "boolean" },
         "endsAtMs": { "type": "number" },
         "hardCapAtMs": { "type": "number" },
-        "globalCdUntilMs": { "type": "number" },
+        "nextTickAtMs": { "type": "number" },
         "roundStartedAtMs": { "type": "number" },
         "leaderUid": { "type": "string" },
         "leaderName": { "type": "string" },
@@ -23,14 +27,26 @@
         "houseRake": { "type": "number" },
         "totalVolume": { "type": "number" },
         "crashes": { "type": "number" },
+        "queuedCount": { "type": "number" },
+        "seedHash": { "type": "string", "maxLength": 64 },
         "status": { "type": "string" },
-        "lastOutcomeTitle": { "type": "string" },
-        "lastOutcomeSub": { "type": "string" },
-        "lastOutcomeType": { "type": "string" },
         "intermissionUntilMs": { "type": "number" },
         "updatedAtMs": { "type": "number" }
       },
-      "required": ["name", "roundId", "pot", "price", "status", "updatedAtMs"]
+      "required": ["name", "roundId", "pot", "price", "seedHash", "status", "updatedAtMs"]
+    },
+    "RoomSecret": {
+      "title": "RoomSecret",
+      "description": "Server-only Provably Fair unrevealed serverSeed for an active room round (never readable by clients).",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "maxLength": 64 },
+        "roundId": { "type": "number" },
+        "serverSeed": { "type": "string", "maxLength": 64 },
+        "seedHash": { "type": "string", "maxLength": 64 },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": ["roomId", "roundId", "serverSeed", "seedHash", "updatedAtMs"]
     },
     "RoomEvent": {
       "title": "RoomEvent",
@@ -113,6 +129,10 @@
     "/rooms/{roomId}": {
       "schema": "ArenaRoom",
       "description": "Live multiplayer arena rooms (server-written, authenticated users read)."
+    },
+    "/roomSecrets/{roomId}": {
+      "schema": "RoomSecret",
+      "description": "Server-only Provably Fair active round secrets (all client reads and writes denied)."
     },
     "/roomEvents/{eventId}": {
       "schema": "RoomEvent",

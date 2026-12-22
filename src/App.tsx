@@ -97,9 +97,9 @@ export function App() {
       {/* Header */}
       <header className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h1 className="text-lg font-extrabold tracking-wide text-white">RED BUTTON ARENA v4</h1>
+          <h1 className="text-lg font-extrabold tracking-wide text-white">RED BUTTON ARENA v4.1</h1>
           <p className="text-xs text-slate-400">
-            เกมกลยุทธ์ปุ่มแดง • บอท 3 สาย • Monte Carlo Lab • ห้องออนไลน์
+            เกมกลยุทธ์ปุ่มแดง • Batch Tick • Provably Fair • Anti-Death Spiral
           </p>
         </div>
 

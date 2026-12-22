@@ -1,3 +1,6 @@
+export const UNIT = 1_000_000;
+export const SCALE_BIG = 1_000_000_000_000n; // 10^12 for exact BigInt pps/debt math
+
 export const DEFAULT_CFG = {
   POT_SHARE: 0.53,
   DIV_SHARE: 0.32,
@@ -9,11 +12,17 @@ export const DEFAULT_CFG = {
   MID_END: 12,
   BASE_CRASH: 0.012,
   INITIAL_POT: 1000.0,
-  MIN_PRICE: 1.0,
+  MIN_PRICE: 10.0,            // 1% of initial pot (proportional to 0.10 / 10.00)
   PRICE_POT_RATIO: 0.01,
   PRICE_STEP_RATIO: 0.08,
-  MIN_POT_TARGET: 50.0,
+  MIN_POT_TARGET: 500.0,      // 50% of initial pot triggers Anti-Death Spiral (same ratio as 5/10)
+  ANTI_DEATH_SPIRAL: true,    // Low-pot recovery: 40% base payout & 50% seed release
+  NORMAL_BASE_PAYOUT: 0.60,
+  LOW_POT_BASE_PAYOUT: 0.40,
+  MAX_PAYOUT_RATIO: 0.80,
+  PAYOUT_STEP_PER_PRESS: 0.005,
   SEED_RELEASE_RATIO: 0.25,
+  SEED_RELEASE_LOW_RATIO: 0.50,
   RATE_LIMIT_MS: 120,
   BASE_PACE_MS: 250,
   START_TIMER: 15.0,
@@ -24,6 +33,7 @@ export const DEFAULT_CFG = {
   INTERMISSION_MS: 2000,
   GLOBAL_CD_MS: 800,
   CD_END_BUFFER_SEC: 0.35,
+  TICK_SEC: 1.0,
 };
 
 export const PACES = [
@@ -101,6 +111,14 @@ export const BUILTIN_PRESETS = {
   },
 };
 
+export function toMicro(amount) {
+  return Math.round(Number(amount) * UNIT);
+}
+
+export function fromMicro(micro) {
+  return Number(micro) / UNIT;
+}
+
 export function createSeededRng(seed = 42) {
   let a = seed >>> 0;
   return function nextRandom() {
@@ -110,6 +128,138 @@ export function createSeededRng(seed = 42) {
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
+}
+
+/**
+ * Pure-JS synchronous SHA-256 (works identically in Browser, Node, and Vitest)
+ * used for Provably Fair commit-reveal verification, batch-tick ordering, and crash rolls.
+ */
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+export function sha256Hex(message) {
+  const bytes = new TextEncoder().encode(String(message));
+  const bitLen = bytes.length * 8;
+  const padLen = ((bytes.length + 9 + 63) >> 6) << 6;
+  const buf = new Uint8Array(padLen);
+  buf.set(bytes);
+  buf[bytes.length] = 0x80;
+  const view = new DataView(buf.buffer);
+  view.setUint32(padLen - 8, Math.floor(bitLen / 0x100000000), false);
+  view.setUint32(padLen - 4, bitLen >>> 0, false);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+
+  const w = new Uint32Array(64);
+  for (let offset = 0; offset < padLen; offset += 64) {
+    for (let i = 0; i < 16; i++) {
+      w[i] = view.getUint32(offset + i * 4, false);
+    }
+    for (let i = 16; i < 64; i++) {
+      const s0 =
+        ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^
+        ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^
+        (w[i - 15] >>> 3);
+      const s1 =
+        ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^
+        ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^
+        (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let h = h7;
+
+    for (let i = 0; i < 64; i++) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+
+      h = g;
+      g = f;
+      f = e;
+      e = (d + temp1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) >>> 0;
+    }
+
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+    h5 = (h5 + f) >>> 0;
+    h6 = (h6 + g) >>> 0;
+    h7 = (h7 + h) >>> 0;
+  }
+
+  return [h0, h1, h2, h3, h4, h5, h6, h7]
+    .map((n) => n.toString(16).padStart(8, '0'))
+    .join('');
+}
+
+export function generateSeedPair(rng = Math.random) {
+  let seed = '';
+  if (rng === Math.random && typeof globalThis.crypto?.getRandomValues === 'function') {
+    const bytes = new Uint8Array(32);
+    globalThis.crypto.getRandomValues(bytes);
+    seed = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  } else {
+    for (let i = 0; i < 64; i++) {
+      seed += Math.floor(rng() * 16).toString(16);
+    }
+  }
+  return { serverSeed: seed, seedHash: sha256Hex(seed) };
+}
+
+export function provablyFairCrashRoll(serverSeed, pressNumber) {
+  const hex8 = sha256Hex(`${serverSeed}:crash:${pressNumber}`).slice(0, 8);
+  return parseInt(hex8, 16) / 0xffffffff;
+}
+
+export function sortBatchQueueProvablyFair(pids, serverSeed, tick) {
+  return [...pids].sort((a, b) => {
+    const ha = sha256Hex(`${serverSeed}:ord:${tick}:${a}`);
+    const hb = sha256Hex(`${serverSeed}:ord:${tick}:${b}`);
+    return ha < hb ? -1 : ha > hb ? 1 : 0;
+  });
+}
+
+export function verifyRevealedRound(revealed) {
+  if (!revealed || !revealed.serverSeed || !revealed.seedHash) {
+    return { valid: false, computedHash: '', crashRoll: null };
+  }
+  const computedHash = sha256Hex(revealed.serverSeed);
+  const hashMatches = computedHash === revealed.seedHash;
+  const crashRoll =
+    revealed.presses > 0 ? provablyFairCrashRoll(revealed.serverSeed, revealed.presses) : null;
+  return { valid: hashMatches, computedHash, crashRoll };
 }
 
 export function normalizeConfig(partial = {}) {
@@ -125,10 +275,18 @@ export function normalizeConfig(partial = {}) {
 }
 
 export function calcBasePrice(pot, cfg = DEFAULT_CFG) {
-  return Math.max(cfg.MIN_PRICE, pot * cfg.PRICE_POT_RATIO);
+  const microPot = toMicro(pot);
+  const minMicro = toMicro(cfg.MIN_PRICE);
+  const ratioBps = Math.round(cfg.PRICE_POT_RATIO * 10000);
+  const baseMicro = Math.max(minMicro, Math.floor((microPot * ratioBps) / 10000));
+  return fromMicro(baseMicro);
 }
 
-export function createInitialState(cfgInput = DEFAULT_CFG) {
+export function isLowPotMode(pot, cfg = DEFAULT_CFG) {
+  return Boolean(cfg.ANTI_DEATH_SPIRAL) && pot < cfg.MIN_POT_TARGET;
+}
+
+export function createInitialState(cfgInput = DEFAULT_CFG, rng = Math.random) {
   const cfg = normalizeConfig(cfgInput);
   const agents = {
     you: { start: 3000, balance: 3000, rebuy: 0, presses: 0, totalPresses: 0, shares: 0, debt: 0, wins: 0, totalDivs: 0, lastCall: -Infinity },
@@ -138,12 +296,14 @@ export function createInitialState(cfgInput = DEFAULT_CFG) {
   };
   const initialSupply = cfg.INITIAL_POT + Object.values(agents).reduce((s, a) => s + a.balance, 0);
   const basePrice = calcBasePrice(cfg.INITIAL_POT, cfg);
+  const { serverSeed, seedHash } = generateSeedPair(rng);
 
   return {
     cfg,
     roundId: 1,
     pot: cfg.INITIAL_POT,
     nextSeed: 0,
+    divPool: 0,
     basePrice,
     price: basePrice,
     timer: cfg.START_TIMER,
@@ -157,9 +317,13 @@ export function createInitialState(cfgInput = DEFAULT_CFG) {
     totalVolume: 0,
     totalRebuy: 0,
     crashes: 0,
+    lowPotRounds: 0,
     ticks: 0,
     simTimeMs: 0,
     initialSupply,
+    serverSeed,
+    seedHash,
+    lastRevealed: null,
     potHistory: [cfg.INITIAL_POT],
     pnlHistory: [{ roundId: 0, you: 0, dividend: 0, pumper: 0, sniper: 0 }],
     roundHistory: [],
@@ -182,16 +346,25 @@ export function getCurrentPhase(state, cfg = state.cfg || DEFAULT_CFG) {
 }
 
 export function getEffectivePrice(state, cfg = state.cfg || DEFAULT_CFG) {
-  return state.price * (getCurrentPhase(state, cfg) === 'LATE' ? cfg.LATE_MULT : 1.0);
+  const priceMicro = toMicro(state.price);
+  if (getCurrentPhase(state, cfg) === 'LATE') {
+    const lateBps = Math.round(cfg.LATE_MULT * 10000);
+    return fromMicro(Math.floor((priceMicro * lateBps) / 10000));
+  }
+  return fromMicro(priceMicro);
 }
 
-export function getPayoutRatio(totalPresses) {
-  return Math.min(0.80, 0.60 + totalPresses * 0.005);
+export function getPayoutRatio(totalPresses, pot = null, cfg = DEFAULT_CFG) {
+  const lowPot = pot !== null && pot !== undefined ? isLowPotMode(pot, cfg) : false;
+  const baseBps = Math.round((lowPot ? cfg.LOW_POT_BASE_PAYOUT : cfg.NORMAL_BASE_PAYOUT) * 10000);
+  const stepBps = Math.round(cfg.PAYOUT_STEP_PER_PRESS * 10000);
+  const maxBps = Math.round(cfg.MAX_PAYOUT_RATIO * 10000);
+  return Math.min(maxBps, baseBps + totalPresses * stepBps) / 10000;
 }
 
 export function getRealROI(state, cfg = state.cfg || DEFAULT_CFG) {
   const eff = getEffectivePrice(state, cfg);
-  return eff > 0 ? (state.pot * getPayoutRatio(state.totalPresses)) / eff : 0;
+  return eff > 0 ? (state.pot * getPayoutRatio(state.totalPresses, state.pot, cfg)) / eff : 0;
 }
 
 export function getCrashProb(totalPresses, cfg = DEFAULT_CFG) {
@@ -248,10 +421,6 @@ export function checkInvariant(state) {
   };
 }
 
-/**
- * Scales per-base-tick probability so expected press rate per second
- * remains consistent across different bot pace intervals.
- */
 export function adjProb(baseProb, paceMs, basePaceMs = DEFAULT_CFG.BASE_PACE_MS) {
   const p = Math.max(0, Math.min(1, baseProb));
   if (p === 0 || p === 1) return p;
@@ -293,6 +462,7 @@ export function pressButton(state, id, opts = {}) {
     botRebuy = true,
     cdEnabled = true,
     rng = Math.random,
+    useProvablyFairCrash = false,
     recordLogs = true,
     recordHistory = true,
   } = opts;
@@ -313,16 +483,32 @@ export function pressButton(state, id, opts = {}) {
     }
   }
 
-  ag.lastCall = state.simTimeMs;
-  ag.balance -= paid;
-  state.totalVolume += paid;
-  state.pot += paid * cfg.POT_SHARE;
-  state.nextSeed += paid * cfg.SEED_SHARE;
-  state.houseRake += paid * cfg.FEE_SHARE;
+  // Exact basis-point integer split (micro-units) so pot + div + seed + fee === paid strictly
+  const paidMicro = toMicro(paid);
+  const feeBps = Math.round(cfg.FEE_SHARE * 10000);
+  const seedBps = Math.round(cfg.SEED_SHARE * 10000);
+  const divBps = Math.round(cfg.DIV_SHARE * 10000);
+  const toFeeMicro = Math.floor((paidMicro * feeBps) / 10000);
+  const toSeedMicro = Math.floor((paidMicro * seedBps) / 10000);
+  const toDivMicro = Math.floor((paidMicro * divBps) / 10000);
+  const toPotMicro = paidMicro - toFeeMicro - toSeedMicro - toDivMicro;
 
-  const toDiv = paid * cfg.DIV_SHARE;
+  const actualPaid = fromMicro(paidMicro);
+  const toFee = fromMicro(toFeeMicro);
+  const toSeed = fromMicro(toSeedMicro);
+  const toDiv = fromMicro(toDivMicro);
+  const toPot = fromMicro(toPotMicro);
+
+  ag.lastCall = state.simTimeMs;
+  ag.balance -= actualPaid;
+  state.totalVolume += actualPaid;
+  state.pot += toPot;
+  state.nextSeed += toSeed;
+  state.houseRake += toFee;
+
   if (state.totalShares > 0) {
     state.profitPerShare += toDiv / state.totalShares;
+    state.divPool += toDiv;
   } else {
     state.pot += toDiv;
   }
@@ -338,7 +524,8 @@ export function pressButton(state, id, opts = {}) {
 
   state.totalPresses += 1;
   state.leader = id;
-  state.price += state.basePrice * cfg.PRICE_STEP_RATIO;
+  const stepMicro = Math.max(1, Math.floor((toMicro(state.basePrice) * Math.round(cfg.PRICE_STEP_RATIO * 10000)) / 10000));
+  state.price = fromMicro(toMicro(state.price) + stepMicro);
   const timeAdd = Math.max(0.25, 2.0 - state.totalPresses * 0.1);
   state.timer = Math.min(cfg.MAX_TIMER, state.timer + timeAdd);
 
@@ -353,21 +540,24 @@ export function pressButton(state, id, opts = {}) {
   const who = id === 'you' && isAuto ? 'YOU🤖' : NAMES[id];
   pushLog(
     state,
-    `#${state.roundId}.${state.totalPresses} ${who} กด ฿${paid.toFixed(1)} ${tag}`.trim(),
+    `#${state.roundId}.${state.totalPresses} ${who} กด ฿${actualPaid.toFixed(1)} ${tag}`.trim(),
     id === 'you' ? 'you' : '',
     recordLogs
   );
 
-  const crashed = rng() < getCrashProb(state.totalPresses, cfg);
+  const roll = useProvablyFairCrash
+    ? provablyFairCrashRoll(state.serverSeed, state.totalPresses)
+    : rng();
+  const crashed = roll < getCrashProb(state.totalPresses, cfg);
   if (crashed) {
-    const summary = endRound(state, true, false, { recordLogs, recordHistory });
-    return { pressed: true, crashed: true, paid, weight: w, roundSummary: summary };
+    const summary = endRound(state, true, false, { recordLogs, recordHistory, rng });
+    return { pressed: true, crashed: true, paid: actualPaid, weight: w, roundSummary: summary };
   }
-  return { pressed: true, crashed: false, paid, weight: w };
+  return { pressed: true, crashed: false, paid: actualPaid, weight: w };
 }
 
 export function endRound(state, isCrash, byHardCap, opts = {}) {
-  const { recordLogs = true, recordHistory = true } = opts;
+  const { recordLogs = true, recordHistory = true, rng = Math.random } = opts;
   const cfg = state.cfg || DEFAULT_CFG;
 
   for (const id of Object.keys(state.agents)) {
@@ -382,6 +572,9 @@ export function endRound(state, isCrash, byHardCap, opts = {}) {
   const endPot = state.pot;
   const endPresses = state.totalPresses;
   const endCrashProb = getCrashProb(endPresses, cfg);
+  const lowPot = isLowPotMode(state.pot, cfg);
+  if (lowPot) state.lowPotRounds += 1;
+
   let carryPot = state.pot;
   let winAmount = 0;
   let outcome = 'TIMEOUT';
@@ -398,24 +591,32 @@ export function endRound(state, isCrash, byHardCap, opts = {}) {
     };
   } else if (state.leader) {
     outcome = 'WIN';
-    winAmount = state.pot * getPayoutRatio(state.totalPresses);
+    const payoutRatio = getPayoutRatio(state.totalPresses, state.pot, cfg);
+    winAmount = fromMicro(Math.floor((toMicro(state.pot) * Math.round(payoutRatio * 10000)) / 10000));
     let remaining = state.pot - winAmount;
     state.agents[state.leader].balance += winAmount;
     state.agents[state.leader].wins += 1;
 
     if (state.nextSeed > 0) {
       const need = Math.max(0, cfg.MIN_POT_TARGET - remaining);
-      const pct = state.nextSeed * cfg.SEED_RELEASE_RATIO;
+      const seedRatio = lowPot ? cfg.SEED_RELEASE_LOW_RATIO : cfg.SEED_RELEASE_RATIO;
+      const pct = state.nextSeed * seedRatio;
       const rel = Math.min(state.nextSeed, Math.max(need, pct));
       remaining += rel;
       state.nextSeed -= rel;
     }
     carryPot = remaining;
     const reason = byHardCap ? ' (Hard Cap)' : '';
-    pushLog(state, `🏆 RND #${finishedRoundId} ${NAMES[state.leader]} ชนะ ฿${winAmount.toFixed(1)}${reason}`, 'win', recordLogs);
+    const modeTag = lowPot ? ' [ฟื้นฟูพูล]' : '';
+    pushLog(
+      state,
+      `🏆 RND #${finishedRoundId} ${NAMES[state.leader]} ชนะ ฿${winAmount.toFixed(1)}${reason}${modeTag}`,
+      'win',
+      recordLogs
+    );
     state.lastBanner = {
       title: state.leader === 'you' ? '🏆 คุณชนะ!' : `🏆 ${NAMES[state.leader]} ชนะ!`,
-      sub: `รับรางวัล ฿${winAmount.toFixed(2)}${reason}`,
+      sub: `รับรางวัล ฿${winAmount.toFixed(2)}${reason}${modeTag}`,
       cls: state.leader === 'you' ? 'win' : 'info',
     };
   } else {
@@ -427,9 +628,24 @@ export function endRound(state, isCrash, byHardCap, opts = {}) {
     };
   }
 
-  // Zero out round shares before computing post-round PnLs
+  // Reveal Provably Fair seed for finished round and rotate fresh seed pair
+  state.lastRevealed = {
+    roundId: finishedRoundId,
+    isCrash,
+    leader: winner ? NAMES[winner] : null,
+    presses: endPresses,
+    payout: Number(winAmount.toFixed(4)),
+    lowPotMode: lowPot,
+    serverSeed: state.serverSeed,
+    seedHash: state.seedHash,
+  };
+  const nextPair = generateSeedPair(rng);
+  state.serverSeed = nextPair.serverSeed;
+  state.seedHash = nextPair.seedHash;
+
   state.roundId += 1;
   state.pot = carryPot;
+  state.divPool = 0;
   state.basePrice = calcBasePrice(carryPot, cfg);
   state.price = state.basePrice;
   state.timer = cfg.START_TIMER;
@@ -458,6 +674,7 @@ export function endRound(state, isCrash, byHardCap, opts = {}) {
     outcome,
     winner,
     byHardCap,
+    lowPotMode: lowPot,
     endPot,
     potAfter: carryPot,
     winAmount,
@@ -501,6 +718,7 @@ export function stepBots(state, opts = {}) {
     botRebuy = true,
     cdEnabled = true,
     rng = Math.random,
+    useProvablyFairCrash = false,
     recordLogs = true,
     recordHistory = true,
   } = opts;
@@ -547,6 +765,7 @@ export function stepBots(state, opts = {}) {
           botRebuy,
           cdEnabled,
           rng,
+          useProvablyFairCrash,
           recordLogs,
           recordHistory,
         });
@@ -554,22 +773,22 @@ export function stepBots(state, opts = {}) {
     } else if (id === 'dividend') {
       const d = state.agents.dividend;
       if (!late && state.totalPresses === 0 && rng() < adjProb(0.15, paceMs, cfg.BASE_PACE_MS)) {
-        res = pressButton(state, id, { botRebuy, cdEnabled, rng, recordLogs, recordHistory });
+        res = pressButton(state, id, { botRebuy, cdEnabled, rng, useProvablyFairCrash, recordLogs, recordHistory });
       } else if (!late && state.totalPresses < 12 && roi >= 2.0 && rng() < adjProb(0.08, paceMs, cfg.BASE_PACE_MS)) {
-        res = pressButton(state, id, { botRebuy, cdEnabled, rng, recordLogs, recordHistory });
+        res = pressButton(state, id, { botRebuy, cdEnabled, rng, useProvablyFairCrash, recordLogs, recordHistory });
       } else if (late && d.shares > 0 && roi >= 3.0 && rng() < adjProb(0.12, paceMs, cfg.BASE_PACE_MS)) {
-        res = pressButton(state, id, { botRebuy, cdEnabled, rng, recordLogs, recordHistory });
+        res = pressButton(state, id, { botRebuy, cdEnabled, rng, useProvablyFairCrash, recordLogs, recordHistory });
       }
     } else if (id === 'pumper') {
       const p = state.agents.pumper;
       if (!late && state.totalPresses >= 1 && p.presses < 10 && roi >= 3.0 && rng() < adjProb(0.08, paceMs, cfg.BASE_PACE_MS)) {
-        res = pressButton(state, id, { botRebuy, cdEnabled, rng, recordLogs, recordHistory });
+        res = pressButton(state, id, { botRebuy, cdEnabled, rng, useProvablyFairCrash, recordLogs, recordHistory });
       } else if (late && p.shares > 0 && roi >= 2.8 && rng() < adjProb(0.14, paceMs, cfg.BASE_PACE_MS)) {
-        res = pressButton(state, id, { botRebuy, cdEnabled, rng, recordLogs, recordHistory });
+        res = pressButton(state, id, { botRebuy, cdEnabled, rng, useProvablyFairCrash, recordLogs, recordHistory });
       }
     } else if (id === 'sniper') {
       if (late && roi >= 2.2 && rng() < adjProb(0.22, paceMs, cfg.BASE_PACE_MS)) {
-        res = pressButton(state, id, { botRebuy, cdEnabled, rng, recordLogs, recordHistory });
+        res = pressButton(state, id, { botRebuy, cdEnabled, rng, useProvablyFairCrash, recordLogs, recordHistory });
       }
     }
 
@@ -588,6 +807,7 @@ export function roundHistoryToCsv(roundHistory) {
     'outcome',
     'winner',
     'byHardCap',
+    'lowPotMode',
     'endPot',
     'potAfter',
     'winAmount',
@@ -605,6 +825,7 @@ export function roundHistoryToCsv(roundHistory) {
     r.outcome,
     r.winner || '',
     r.byHardCap ? 'true' : 'false',
+    r.lowPotMode ? 'true' : 'false',
     r.endPot.toFixed(2),
     r.potAfter.toFixed(2),
     r.winAmount.toFixed(2),

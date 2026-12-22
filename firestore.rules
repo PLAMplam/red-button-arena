@@ -1,7 +1,8 @@
 rules_version = '2';
 
 // Assumed Data Model:
-// - Collection rooms/{roomId}: server-authoritative multiplayer arena state (name, roundId, pot, price, status, participants, updatedAtMs)
+// - Collection rooms/{roomId}: server-authoritative multiplayer arena state (name, roundId, tick, pot, price, lowPotMode, seedHash, lastRevealed, pendingQueue, status, participants, updatedAtMs)
+// - Collection roomSecrets/{roomId}: server-only Provably Fair unrevealed serverSeed for active round (roomId, roundId, serverSeed, seedHash, updatedAtMs)
 // - Collection roomEvents/{eventId}: server-recorded live press/win/crash feed (roomId, roundId, type, actorUid, actorName, message, amount, createdAtMs)
 // - Collection leaderboard/{uid}: server-maintained PII-free player rankings and virtual balances (uid, displayName, photoURL, balance, wins, totalPresses, netPnl, updatedAtMs)
 // - Collection botPresets/{presetId}: user-owned Auto-Bot strategies (ownerId, name <= 60, early/mid/normal/late bools, roi, max, prob, stopLoss, takeProfit, minPot, createdAtMs)
@@ -9,6 +10,7 @@ rules_version = '2';
 //
 // Access Matrix:
 // - rooms: get/list -> authenticated users; create/update/delete -> server only (denied to clients)
+// - roomSecrets: get/list/create/update/delete -> server only (all client access denied to protect Provably Fair serverSeed)
 // - roomEvents: get/list -> authenticated users; create/update/delete -> server only (denied to clients)
 // - leaderboard: get/list -> authenticated users (PII-free); create/update/delete -> server only (denied to clients)
 // - botPresets: get/list/delete -> owner only (resource.data.ownerId == request.auth.uid); create -> owner only + schema validation; update -> owner only + immutable ownerId/createdAtMs + schema validation
@@ -85,6 +87,10 @@ service cloud.firestore {
     match /rooms/{roomId} {
       allow get, list: if isAuthenticated();
       allow create, update, delete: if false;
+    }
+
+    match /roomSecrets/{roomId} {
+      allow read, write: if false;
     }
 
     match /roomEvents/{eventId} {

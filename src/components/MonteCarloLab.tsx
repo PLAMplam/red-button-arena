@@ -205,6 +205,8 @@ export const MonteCarloLab: React.FC<MonteCarloLabProps> = ({
             { label: 'LATE Price (×)', key: 'LATE_MULT' as const, mult: 1, step: 0.1 },
             { label: 'Base Crash (%)', key: 'BASE_CRASH' as const, mult: 100, step: 0.2 },
             { label: 'Hard Cap (sec)', key: 'HARD_CAP_SEC' as const, mult: 1, step: 5 },
+            { label: 'Min Pot Target (฿)', key: 'MIN_POT_TARGET' as const, mult: 1, step: 50 },
+            { label: 'Low-Pot Payout (%)', key: 'LOW_POT_BASE_PAYOUT' as const, mult: 100, step: 5 },
           ].map((item) => (
             <div key={item.key}>
               <label className="block text-[11px] text-slate-400">{item.label}</label>
@@ -221,6 +223,17 @@ export const MonteCarloLab: React.FC<MonteCarloLabProps> = ({
               />
             </div>
           ))}
+          <div className="col-span-2 flex items-end">
+            <label className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 py-1.5 text-xs font-semibold text-amber-200">
+              <input
+                type="checkbox"
+                checked={draftCfg.ANTI_DEATH_SPIRAL}
+                onChange={(e) => setDraftCfg((c) => ({ ...c, ANTI_DEATH_SPIRAL: e.target.checked }))}
+                className="accent-amber-500"
+              />
+              เปิดระบบกันพูลแห้ง (Anti-Death Spiral: พูลต่ำจ่าย 40% / Seed 50%)
+            </label>
+          </div>
         </div>
       </div>
 

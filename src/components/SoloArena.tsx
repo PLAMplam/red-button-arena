@@ -17,6 +17,7 @@ import {
   getNextShareWeight,
   getPayoutRatio,
   getRealROI,
+  isLowPotMode,
   pendingDiv,
   pressButton,
   roundHistoryToCsv,
@@ -29,6 +30,7 @@ import {
 import { OperationType, auth, db, handleFirestoreError } from '../lib/firebase';
 import { setSfxEnabled, sfx, unlockAudio } from '../lib/sound';
 import { MultiPnlChart, PotChart } from './HiDpiCharts';
+import { ProvablyFairCard } from './ProvablyFairCard';
 
 export interface SavedBotPreset extends MyBotConfig {
   id: string;
@@ -139,6 +141,7 @@ export const SoloArena: React.FC<SoloArenaProps> = ({
       isAuto: false,
       botRebuy: botRebuyRef.current,
       cdEnabled: cdEnabledRef.current,
+      useProvablyFairCrash: true,
     });
     if (res.pressed) {
       sfx.pressYou();
@@ -226,6 +229,7 @@ export const SoloArena: React.FC<SoloArenaProps> = ({
                 myBotCfg: myBotCfgRef.current,
                 botRebuy: botRebuyRef.current,
                 cdEnabled: cdEnabledRef.current,
+                useProvablyFairCrash: true,
               });
               if (riskStop?.stopped) {
                 myBotOnRef.current = false;
@@ -325,7 +329,9 @@ export const SoloArena: React.FC<SoloArenaProps> = ({
   const weight = getNextShareWeight(st);
   const effPrice = getEffectivePrice(st);
   const roi = getRealROI(st);
-  const winAmt = st.pot * getPayoutRatio(st.totalPresses);
+  const lowPot = isLowPotMode(st.pot, st.cfg);
+  const payoutRatio = getPayoutRatio(st.totalPresses, st.pot, st.cfg);
+  const winAmt = st.pot * payoutRatio;
   const onCd = st.globalCdMs > 0;
   const you = st.agents.you;
   const isLeader = st.leader === 'you';
@@ -339,7 +345,7 @@ export const SoloArena: React.FC<SoloArenaProps> = ({
     <div className="space-y-3">
       {/* Status Banner */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="rounded-full border border-slate-800 bg-slate-900 px-2.5 py-1 text-slate-300">
             RND #{st.roundId}
           </span>
@@ -352,6 +358,11 @@ export const SoloArena: React.FC<SoloArenaProps> = ({
           >
             {inv.ok ? 'BAL OK' : `DIFF ${inv.diff.toFixed(3)}`}
           </span>
+          {lowPot && (
+            <span className="rounded-full border border-amber-500/50 bg-amber-500/15 px-2.5 py-1 font-sans text-[11px] font-bold text-amber-300">
+              🛡 โหมดฟื้นฟูพูล ({(st.cfg.LOW_POT_BASE_PAYOUT * 100).toFixed(0)}% / Seed 50%)
+            </span>
+          )}
         </div>
         <span className="text-slate-400">
           กด <kbd className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-200">Space</kbd> เพื่อกดปุ่มแดง
@@ -1010,12 +1021,24 @@ export const SoloArena: React.FC<SoloArenaProps> = ({
         </div>
       </div>
 
+      <ProvablyFairCard
+        roundId={st.roundId}
+        seedHash={st.seedHash}
+        lastRevealed={st.lastRevealed}
+      />
+
       <p className="pb-2 text-center text-[11px] leading-relaxed text-slate-500">
         สูตรปัจจุบัน: Pot {(st.cfg.POT_SHARE * 100).toFixed(0)}% • Div {(st.cfg.DIV_SHARE * 100).toFixed(0)}% • Seed{' '}
         {(st.cfg.SEED_SHARE * 100).toFixed(0)}% • Fee {(st.cfg.FEE_SHARE * 100).toFixed(0)}%
         <br />
         ไม้ 1–3 = 1 หุ้น | ไม้ 4–12 = <b className="text-slate-300">{st.cfg.MID_MULT} หุ้น</b> | ไม้ 13+ = 1 หุ้น |{' '}
         {st.cfg.LATE_WINDOW_SEC} วิสุดท้าย = <b className="text-slate-300">ราคา ×{st.cfg.LATE_MULT} (0 หุ้น)</b>
+        {st.cfg.ANTI_DEATH_SPIRAL ? (
+          <>
+            <br />
+            กันพูลแห้ง: พูลต่ำกว่า ฿{st.cfg.MIN_POT_TARGET} จ่าย {(st.cfg.LOW_POT_BASE_PAYOUT * 100).toFixed(0)}% และดึง Seed 50%
+          </>
+        ) : null}
       </p>
     </div>
   );

@@ -1,24 +1,26 @@
-# Red Button Arena v4
+# Red Button Arena v4.1
 
-A game-theory & economic simulation arena (**sim_v10** formula) featuring manual & automated play against 3 distinct bot strategies (`DIV`, `PUMP`, `SNIP`), a fast Monte Carlo simulator with Parameter Sandbox, and a server-authoritative real-time Online Multiplayer Arena.
+A game-theory & economic simulation arena (**sim_v10** formula) upgraded with **Integer Fixed-Point Basis-Point Accounting**, **Anti-Death Spiral Low-Pot Recovery**, **Provably Fair SHA-256 Commit–Reveal**, and **1-Second Fair Batch Tick Multiplayer**.
 
-## Core Mechanics (`sim_v10`)
-- **Revenue Split**: `Pot 53%` • `Dividends 32%` • `Next-Round Seed 12%` • `Dev Fee 3%`
-  *(If no dividend shares exist yet in a round, the 32% dividend share rolls directly into the Pot.)*
+## Core Mechanics (`sim_v10` + v4.1 Upgrades)
+- **Exact Integer Split (`UNIT = 1_000_000`, BPS)**: `Pot 53%` • `Dividends 32%` • `Next-Round Seed 12%` • `Dev Fee 3%` (`to_pot = paid - to_fee - to_seed - to_div`, with dividend truncation dust swept back to Pot at round end).
+- **Anti-Death Spiral (Low-Pot Recovery)**:
+  - When `pot < MIN_POT_TARGET` (`50%` of starting pot), base winner payout adjusts from `60%` down to `40%` (`+0.5%` per press, max `80%`) and Seed release doubles from `25%` to `50%` to rapidly restore pool health.
+- **Provably Fair (SHA-256 Commit–Reveal)**:
+  - Each round commits `seedHash = SHA-256(serverSeed)` upfront while keeping `serverSeed` strictly server-side (`roomSecrets`).
+  - Batch Tick queue ordering (`sha256(serverSeed:ord:tick:uid)`) and Crash rolls (`sha256(serverSeed:crash:presses)`) are 100% deterministic and verifiable in-browser once the round concludes.
 - **Phases**:
   - **EARLY** (Presses 1–3): `1.0x` dividend share
   - **MID BONUS** (Presses 4–12): `2.0x` dividend share
   - **NORMAL** (Presses 13+): `1.0x` dividend share
   - **LATE** (`< 6s` remaining): `1.8x` press price, `0` dividend shares
-- **Risk & Settlement**:
-  - Escalating Crash probability (`1.2%` base + `0.05%` per press, capped at `25%`). On Crash, pending dividends are paid out and the Pot rolls over to the next round.
-  - Hard Cap (`45s`) & Global Cooldown (`0.8s`, safely buffered against remaining time).
-  - Strict zero-drift accounting invariant verified on every state transition.
 
-## Features in v4
-1. **Solo Arena v4**: `Space` keyboard shortcut, `1x`–`50x` simulation speed, pace-normalized Auto-Bot (`adjProb`) with **Stop-Loss**, **Take-Profit**, **Min Pot**, saved custom strategy presets, HiDPI Pot & 4-player PnL charts, `LATE` countdown audio/visual cues, and **CSV / JSON** export.
-2. **Monte Carlo Lab & Parameter Sandbox**: Run up to 10,000+ deterministic seeded rounds, inspect EV/round, Win Rate, Dividends, Max Drawdown, and Invariant checks, tweak `sim_v10` parameters live, optimize Auto-Bot settings, and save benchmark reports.
-3. **Online Multiplayer Arena**: Real-time synchronized rooms, server-authoritative press/timer/crash/payout transactions, custom room creation, and Global Leaderboard.
+## Project Structure
+- `shared/engine.js` & `shared/simulator.js` — Shared deterministic engine, SHA-256 Provably Fair helpers, and Monte Carlo / Auto-Bot optimizer.
+- `server.js` — Express server-authoritative Batch Tick multiplayer backend with transactional settlement.
+- `python-server/main.py` — Hardened FastAPI Batch-Tick reference server (lock-safe reads, exact dust conservation, idle pause, bounded leaderboard).
+- `src/` — React + TypeScript + Tailwind frontend (`SoloArena`, `OnlineArena`, `MonteCarloLab`, `ProvablyFairCard`, `HiDpiCharts`).
+- `tests/engine.test.ts` — Vitest unit test suite covering NIST SHA-256 vectors, accounting invariants, Anti-Death Spiral, Provably Fair verification, and Monte Carlo stability.
 
 ## Development & Testing
 
@@ -26,10 +28,10 @@ A game-theory & economic simulation arena (**sim_v10** formula) featuring manual
 # Install dependencies
 bun install
 
-# Run unit tests (accounting invariants, phases, bots, Monte Carlo)
+# Run unit tests
 bun run test
 
-# Run 2,000-round CLI Monte Carlo benchmark & bot optimizer
+# Run 2,000-round Monte Carlo comparison (Anti-Death Spiral ON vs OFF)
 bun run sim 2000
 
 # Build production bundle
